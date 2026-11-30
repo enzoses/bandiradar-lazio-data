@@ -1,0 +1,39 @@
+name: Sync BandiRadar Lazio Data
+
+on:
+  schedule:
+    # Esegue 2 volte al giorno (06:30 e 17:30 UTC -> 07:30 e 18:30 CET)
+    - cron: '30 6,17 * * *'
+  workflow_dispatch: # Avvio manuale con 1 click da GitHub
+
+permissions:
+  contents: write
+
+jobs:
+  sync-bandi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run BandiRadar ETL Pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 build_feed.py
+
+      - name: Commit & Push updated JSON feeds
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/*.json
+          if git diff --staged --quiet; then
+            echo "Nessuna modifica ai feed."
+          else
+            git commit -m "chore(data): auto-sync BandiRadar Lazio feed [skip ci]"
+            git push
+          fi
