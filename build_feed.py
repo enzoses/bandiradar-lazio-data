@@ -35,7 +35,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -49,6 +49,7 @@ UA = (
 CTX = ssl.create_default_context()
 NOW_UTC = datetime.now(timezone.utc)
 TODAY_ISO = NOW_UTC.strftime("%Y-%m-%d")
+RECENT_CLOSED_CUTOFF_ISO = (NOW_UTC - timedelta(days=30)).strftime("%Y-%m-%d")
 
 ITALIAN_MONTHS = {
     "gennaio": 1, "febbraio": 2, "marzo": 3, "aprile": 4,
@@ -1047,8 +1048,36 @@ def main():
         it.pop("_content_hash", None)
         it.pop("_raw_text", None)
 
-    # Sort: open with nearest deadline first, then open without deadline, then upcoming, then BURL
+    # Retain recently closed items (expired within last 30 days) from previous feed
+    # so users can check recent outcomes/rankings without cluttering active defaults.
+    active_ids = {it["id"] for it in all_items}
+    recent_closed_count = 0
+    if prev_feed:
+        for old in prev_feed.get("items", []):
+            oid = old.get("id")
+            if not oid or oid in active_ids or old.get("kind") == "burl":
+                continue
+            closed_ref = old.get("deadline_at") or old.get("closed_at") or old.get("published_at")
+            if closed_ref and RECENT_CLOSED_CUTOFF_ISO <= closed_ref[:10] <= TODAY_ISO:
+                archived = dict(old)
+                archived["status"] = "chiuso"
+                archived.setdefault("closed_at", TODAY_ISO)
+                all_items.append(archived)
+                active_ids.add(oid)
+                recent_closed_count += 1
+            elif not closed_ref and old.get("status") != "chiuso":
+                # Rolling call disappeared from active portal -> keep as closed for 30 days
+                archived = dict(old)
+                archived["status"] = "chiuso"
+                archived["closed_at"] = TODAY_ISO
+                all_items.append(archived)
+                active_ids.add(oid)
+                recent_closed_count += 1
+
+    # Sort: open with nearest deadline first, then open without deadline, then upcoming, then BURL, then recently closed
     def sort_key(it):
+        if it.get("status") == "chiuso":
+            return (4, -(int((it.get("deadline_at") or it.get("closed_at") or "2000-01-01")[:10].replace("-", ""))), 0)
         if it["kind"] == "burl":
             return (3, "9999-99-99", -(int((it.get("published_at") or "2000-01-01").replace("-", ""))))
         if it["status"] == "prossima_apertura":
@@ -1059,12 +1088,16 @@ def main():
 
     all_items.sort(key=sort_key)
 
-    # Compute rich stats
+    # Compute rich stats (active vs recent closed)
     by_kind = {}
     by_source = {}
     by_profile = {}
     expiring_soon = 0
+    active_total = 0
     for it in all_items:
+        if it.get("status") == "chiuso":
+            continue
+        active_total += 1
         by_kind[it["kind"]] = by_kind.get(it["kind"], 0) + 1
         by_source[it["source"]] = by_source.get(it["source"], 0) + 1
         for p in it.get("profiles", []):
@@ -1081,7 +1114,8 @@ def main():
         "schema_version": 1,
         "generated_at": NOW_UTC.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "stats": {
-            "total": len(all_items),
+            "total": active_total,
+            "recent_closed": recent_closed_count,
             "expiring_7d": expiring_soon,
             "by_kind": by_kind,
             "by_source": by_source,
